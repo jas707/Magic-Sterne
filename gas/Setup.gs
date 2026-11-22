@@ -13,6 +13,7 @@ function onOpen() {
     .addSeparator()
     .addItem('Bestandsübersicht neu aufbauen', 'menuBestand')
     .addItem('Zubehör-Vorschläge neu setzen …', 'menuZubehoer')
+    .addItem('Angebots-Sets anlegen …', 'menuSets')
     .addItem('Bilder aus Ordner zuordnen', 'menuBilder')
     .addToUi();
 }
@@ -60,7 +61,7 @@ function setup_() {
     sh.getRange('I:I').setNumberFormat('@');
     sh.getRange('E:E').setNumberFormat('#,##0.00 €');
     sh.getRange('J:J').setNumberFormat('#,##0.00 €');
-    sh.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Stern', 'Zubehör']).build());
+    sh.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Stern', 'Zubehör', 'Set']).build());
   });
   ensureSheet_(SH.ORTE, ORTE_HEAD, function (sh) {
     sh.getRange(2, 1, 2, 3).setValues([['Lager', 'Lager', 'ja'], ['Fulda', 'Stand', 'ja']]);
@@ -193,7 +194,7 @@ function rebuildBestand_() {
   sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
   sh.setFrozenRows(1);
 
-  var arts = getArtikel_().filter(function (a) { return a.aktiv; });
+  var arts = getArtikel_().filter(function (a) { return a.aktiv && a.art !== 'Set'; }); // Sets haben keinen eigenen Bestand
   if (!arts.length) { sh.getRange(2, 1).setValue('Noch keine Artikel – Menü Magic-Sterne → Import aus Excel-Datei.'); return; }
   arts.sort(function (a, b) { return (a.art === b.art ? 0 : a.art === 'Stern' ? -1 : 1) || a.nr.localeCompare(b.nr, 'de', { numeric: true }); });
 

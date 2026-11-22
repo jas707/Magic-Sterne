@@ -73,6 +73,7 @@ function state_(rolle) {
   var artikel = getArtikel_().filter(function (a) { return a.aktiv; }).map(function (a) {
     var o = { nr: a.nr, name: a.name, kurz: a.kurz, art: a.art, preis: a.preis, zubehoer: a.zubehoer,
       min: a.min, filter: a.filter, bild: a.bild ? true : false };
+    if (a.art === 'Set') o.teile = a.teile;
     return o;
   });
   return {
@@ -81,15 +82,22 @@ function state_(rolle) {
     artikel: artikel,
     bestand: s.stock,
     offenBestellt: rolle === 'inhaber' ? s.offen : {},
-    renner: renner_(),
+    verkauft: verkauft_(),
     bilderStand: PropertiesService.getScriptProperties().getProperty('BILDER_STAND') || '0'
   };
 }
 
-/** Verkaufte Stück je Artikel in dieser Saison (für „Renner zuerst“). */
-function renner_() {
-  var t = readTable_(SH.BEW);
-  var art = col_(t, 'Art'), nr = col_(t, 'Nr'), menge = col_(t, 'Menge'), notiz = col_(t, 'Notiz'), vg = col_(t, 'Vorgang');
+/** Kalendertag (yyyy-MM-dd) in der Zeitzone des Scripts (Europe/Berlin). */
+function tag_(d) { return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+/**
+ * Heute verkaufte Stück je Stand und Artikel (für die Zwischensumme am Stand):
+ * Verkäufe − Rückgaben ± Stornos davon. Set-Bestandteile zählen nicht (das Set zählt selbst).
+ * Ergebnis: { tag: 'yyyy-MM-dd', orte: { <Ort>: { <Nr>: Stück } } }
+ */
+function verkauft_() {
+  var t = readTable_(SH.BEW), heute = tag_(new Date());
+  var art = col_(t, 'Art'), nr = col_(t, 'Nr'), ort = col_(t, 'Ort'), menge = col_(t, 'Menge'), notiz = col_(t, 'Notiz'), vg = col_(t, 'Vorgang'), zeit = col_(t, 'Zeitpunkt');
   var verkaufsVorgang = {}, out = {};
   t.rows.forEach(function (r) {
     var a = nr_(art(r));
@@ -97,15 +105,18 @@ function renner_() {
   });
   t.rows.forEach(function (r) {
     var a = nr_(art(r));
+    if (istSetTeil_(notiz(r))) return;
+    var z = zeit(r); z = z instanceof Date ? z : new Date(z);
+    if (isNaN(z.getTime()) || tag_(z) !== heute) return;
     if (a === 'Storno') {
-      var m = /^Storno von (.+)$/.exec(nr_(notiz(r)));
-      if (!m || !verkaufsVorgang[m[1]]) return; // nur Stornos von Verkäufen/Rückgaben zählen
+      if (!verkaufsVorgang[stornoRef_(notiz(r))]) return; // nur Stornos von Verkäufen/Rückgaben zählen
     } else if (a !== 'Verkauf' && a !== 'Rückgabe') return;
-    var n = nr_(nr(r));
-    out[n] = (out[n] || 0) - (Number(menge(r)) || 0);
+    var o = nr_(ort(r)), n = nr_(nr(r));
+    out[o] = out[o] || {};
+    out[o][n] = (out[o][n] || 0) - (Number(menge(r)) || 0);
   });
-  Object.keys(out).forEach(function (k) { if (out[k] <= 0) delete out[k]; });
-  return out;
+  Object.keys(out).forEach(function (o) { Object.keys(out[o]).forEach(function (k) { if (!out[o][k]) delete out[o][k]; }); });
+  return { tag: heute, orte: out };
 }
 
 /** Bewegungen in einem Zeitraum (für Berichte). von/bis als ISO-Datum, bis inklusive. */

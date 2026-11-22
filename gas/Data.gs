@@ -10,7 +10,7 @@
 var SH = { ART: 'Artikel', ORTE: 'Orte', BEW: 'Bewegungen', BEST: 'Bestand', INFO: 'Anleitung', PROT: 'Importprotokoll' };
 
 var ART_HEAD = ['Nr', 'Name', 'Kurzname', 'Art', 'Preis', 'Zubehör', 'Aktiv', 'Bild',
-  'Lieferanten-Nr', 'EK', 'Filter: Kategorie', 'Filter: Größe', 'Filter: Farbe', 'Hinweis'];
+  'Lieferanten-Nr', 'EK', 'Filter: Kategorie', 'Filter: Größe', 'Filter: Farbe', 'Hinweis', 'Bestandteile'];
 var ORTE_HEAD = ['Ort', 'Typ', 'Aktiv'];
 var BEW_HEAD = ['Zeitpunkt', 'Vorgang', 'Art', 'Nr', 'Ort', 'Menge', 'Gerät', 'Notiz', 'Erfasst'];
 
@@ -69,6 +69,22 @@ function lagerName_() {
   return l.name;
 }
 
+/** Art eines Artikels: Stern, Zubehör oder Set (mehrere Zubehörteile zu einem Set-Preis). */
+function artTyp_(v) {
+  var s = nr_(v);
+  if (/^set/i.test(s)) return 'Set';
+  return /zub/i.test(s) ? 'Zubehör' : 'Stern';
+}
+
+/**
+ * Ein verkauftes Set erzeugt eine Zeile für das Set selbst (zählt im Bericht mit dem Set-Preis)
+ * und je Bestandteil eine Zeile mit dieser Notiz (bucht den Bestand ab, zählt nicht als Umsatz).
+ */
+var TEIL_VON = 'Teil von Set ';
+function istSetTeil_(notiz) { return String(notiz || '').indexOf(TEIL_VON) >= 0; }
+/** Vorgangs-ID aus einer Storno-Notiz („Storno von <ID>“, ggf. mit Zusatz). */
+function stornoRef_(notiz) { var m = /^Storno von (\S+)/.exec(String(notiz || '')); return m ? m[1] : null; }
+
 function getArtikel_() {
   var t = readTable_(SH.ART);
   var c = {};
@@ -81,9 +97,10 @@ function getArtikel_() {
       nr: nr_(c['Nr'](r)),
       name: nr_(c['Name'](r)),
       kurz: nr_(c['Kurzname'](r)) || nr_(c['Name'](r)),
-      art: /zub/i.test(nr_(c['Art'](r))) ? 'Zubehör' : 'Stern',
+      art: artTyp_(c['Art'](r)),
       preis: (preis === '' || preis === null || isNaN(Number(preis))) ? null : Math.round(Number(preis) * 100) / 100,
       zubehoer: nr_(c['Zubehör'](r)).split(/[,;\s]+/).filter(String),
+      teile: nr_(c['Bestandteile'](r)).split(/[,;\s]+/).filter(String),
       aktiv: truthy_(c['Aktiv'](r)),
       bild: nr_(c['Bild'](r)),
       min: {},
@@ -155,14 +172,25 @@ function rowsFor_(op, ctx) {
   var lines = (op.lines || []).map(function (l) { return { nr: nr_(l.nr), menge: Math.round(Number(l.menge) || 0) }; })
     .filter(function (l) { return l.nr && l.menge; });
 
+  // Verkauf/Rückgabe: Sets buchen zusätzlich ihre Bestandteile ab bzw. zurück
+  function sale(art, nr, menge) {
+    var a = ctx.artikel[needArt(nr)];
+    push(art, nr, op.ort, menge);
+    if (a.art !== 'Set') return;
+    if (!a.teile.length) throw new Error('Set „' + nr + '“ hat keine Bestandteile (Spalte „Bestandteile“ im Blatt Artikel).');
+    a.teile.forEach(function (t) {
+      if (!ctx.artikel[t]) throw new Error('Set „' + nr + '“: Bestandteil „' + t + '“ gibt es nicht.');
+      push(art, t, op.ort, menge, TEIL_VON + nr);
+    });
+  }
   switch (op.art) {
     case 'Verkauf':
       needOrt(op.ort);
-      lines.forEach(function (l) { push('Verkauf', needArt(l.nr), op.ort, -Math.abs(l.menge)); });
+      lines.forEach(function (l) { sale('Verkauf', l.nr, -Math.abs(l.menge)); });
       break;
     case 'Rückgabe':
       needOrt(op.ort);
-      lines.forEach(function (l) { push('Rückgabe', needArt(l.nr), op.ort, Math.abs(l.menge)); });
+      lines.forEach(function (l) { sale('Rückgabe', l.nr, Math.abs(l.menge)); });
       break;
     case 'Lieferung':
     case 'Rücklieferung':
@@ -208,7 +236,7 @@ function rowsFor_(op, ctx) {
       if (ctx.rolle !== 'inhaber' && orig.some(function (r) { return r.art !== 'Verkauf' && r.art !== 'Rückgabe'; })) {
         throw new Error('Diesen Vorgang darf nur der Inhaber stornieren.');
       }
-      orig.forEach(function (r) { push('Storno', r.nr, r.ort, -r.menge, 'Storno von ' + ref); });
+      orig.forEach(function (r) { push('Storno', r.nr, r.ort, -r.menge, 'Storno von ' + ref + (istSetTeil_(r.notiz) ? ' · ' + r.notiz : '')); });
       break;
     default:
       throw new Error('Unbekannte Buchungsart „' + op.art + '“.');
@@ -227,9 +255,9 @@ function book_(ops, rolle) {
     t.rows.forEach(function (r) {
       var v = nr_(cV(r));
       known[v] = true;
-      (byVorgang[v] = byVorgang[v] || []).push({ art: nr_(cA(r)), nr: nr_(cN(r)), ort: nr_(cO(r)), menge: Number(cM(r)) || 0 });
-      var m = /^Storno von (.+)$/.exec(nr_(cNo(r)));
-      if (m) storniert[m[1]] = true;
+      (byVorgang[v] = byVorgang[v] || []).push({ art: nr_(cA(r)), nr: nr_(cN(r)), ort: nr_(cO(r)), menge: Number(cM(r)) || 0, notiz: nr_(cNo(r)) });
+      var ref = stornoRef_(cNo(r));
+      if (ref) storniert[ref] = true;
     });
     var artikel = {};
     getArtikel_().forEach(function (a) { artikel[a.nr] = a; });
@@ -253,7 +281,7 @@ function book_(ops, rolle) {
         rows.forEach(function (r) { newRows.push(r); });
         known[id] = true;
         // im selben Paket gebuchte Vorgänge sind für ein folgendes Storno sofort auffindbar
-        ctx.byVorgang[id] = rows.map(function (r) { return { art: r[2], nr: r[3], ort: r[4], menge: r[5] }; });
+        ctx.byVorgang[id] = rows.map(function (r) { return { art: r[2], nr: r[3], ort: r[4], menge: r[5], notiz: r[7] }; });
         if (op.art === 'Storno') ctx.storniert[nr_(op.ref)] = true;
         results.push({ id: id, ok: true, zeilen: rows.length });
       } catch (e) {

@@ -58,9 +58,6 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .chip.more[aria-expanded="true"]{border-color:var(--ink)}
 .chip .x{opacity:.7;margin-left:2px}
 .dot{width:10px;height:10px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
-.sort{margin-left:auto;flex:none;font-size:13px;color:var(--muted);display:flex;gap:4px;align-items:center}
-.sort button{padding:5px 9px;border-radius:7px;font-weight:600}
-.sort button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
 .pop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-wrap:wrap;gap:6px;width:min(440px,calc(100vw - 32px));box-shadow:0 14px 34px rgba(0,0,0,.18)}
 .zbar{margin-top:10px;display:flex;gap:8px;align-items:center;overflow-x:auto;scrollbar-width:none;height:44px;flex:none}
 .zbar::-webkit-scrollbar{display:none}
@@ -69,6 +66,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .zbtn{flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 11px 0 6px;border-radius:9px;background:var(--surface);border:1px solid var(--line);font-weight:600;font-size:14px;white-space:nowrap}
 .zbtn svg,.zbtn img{width:24px;height:24px;border-radius:4px;object-fit:cover}
 .zbtn .num{font-weight:500;color:var(--muted);font-size:13px}
+.zbtn.angebot{border-color:var(--glow);box-shadow:inset 0 0 0 1px var(--glow)}
 .zbtn .zq{background:var(--glow);color:var(--glow-ink);border-radius:999px;padding:0 7px;font-family:var(--mono);font-size:12px}
 .grid{flex:1;min-height:0;overflow-y:auto;margin-top:10px;padding:3px 3px 16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));grid-auto-rows:max-content;gap:10px;align-content:start}
 .tile{position:relative;display:flex;flex-direction:column;text-align:left;background:var(--surface);border-radius:12px;overflow:hidden;isolation:isolate;box-shadow:0 0 0 1px var(--line);transition:transform .08s ease}
@@ -147,6 +145,14 @@ td.n,th.n{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-
 td.bad{background:var(--danger-bg);color:var(--danger);font-weight:700}
 td .hint{color:var(--danger);font-weight:600}
 tr:last-child td{border-bottom:0}
+tr.rub td{background:var(--surface-2);font-weight:700;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+tr.sub td{font-weight:700;border-bottom:2px solid var(--line)}
+tr.ges td{font-weight:700;font-size:16px;border-top:2px solid var(--ink)}
+td .teil{color:var(--muted);font-size:12px;font-weight:500}
+.zsum{margin:8px 0 4px}
+.zsum table{font-size:15px}
+.zsum td{padding:9px 6px}
+.foot .zwbtn{margin-left:auto}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .toolbar select,.toolbar input{padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:var(--surface)}
 .qin{width:76px;padding:7px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);text-align:right;font-family:var(--mono)}

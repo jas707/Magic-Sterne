@@ -3,7 +3,7 @@
    Daten kommen von der Apps-Script-Schnittstelle am Google Sheet. Buchungen werden
    zuerst lokal gepuffert (Warteschlange) und gesendet, sobald Netz da ist. */
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 
 /* ---------- Speicher ---------- */
 const LS = {
@@ -20,7 +20,7 @@ let lastSale = LS.get('lastSale', null);
 const imgs = {};                        // Nr -> data-URL
 
 const ui = {
-  view: 'kasse', tab: 'Stern', q: '', filters: {}, pop: null, sort: 'renner', mode: 'Verkauf',
+  view: 'kasse', tab: 'Stern', q: '', filters: {}, pop: null, mode: 'Verkauf',
   cart: new Map(), undo: [], lastStar: null, open: false,
   online: navigator.onLine, syncing: false, syncErr: null, lastSync: LS.get('lastSync', null),
   book: { art: 'Lieferung', ort: null, qty: {}, q: '' },
@@ -58,7 +58,7 @@ async function api(a, extra = {}, c = cfg) {
 function setState(s) {
   if (!s || !s.artikel) return;
   st = { rolle: s.rolle, orte: s.orte, artikel: s.artikel, bestand: s.bestand, offenBestellt: s.offenBestellt || {},
-    renner: s.renner || {}, bilderStand: s.bilderStand, serverZeit: s.serverZeit };
+    verkauft: s.verkauft || {}, bilderStand: s.bilderStand, serverZeit: s.serverZeit };
   LS.set('state', st);
   if (cfg && s.rolle && cfg.rolle !== s.rolle) { cfg.rolle = s.rolle; LS.set('cfg', cfg); }
 }
@@ -70,6 +70,12 @@ const lager = () => ((st && st.orte) || []).find(o => /^lager$/i.test(o.typ));
 const lagerName = () => (lager() || { name: 'Lager' }).name;
 const staende = () => ((st && st.orte) || []).filter(o => !/^lager$/i.test(o.typ));
 const isInhaber = () => cfg && cfg.rolle === 'inhaber';
+/** Artikel mit eigenem Bestand (Sets bestehen nur aus Zubehörteilen und haben keinen). */
+const waren = () => arts().filter(a => a.art !== 'Set');
+/** Reiter in der Kasse: Sets erscheinen beim Zubehör. */
+const tabOf = a => a.art === 'Set' ? 'Zubehör' : a.art;
+/** Bestandteile eines Sets als Artikel (fehlende weggelassen). */
+const teileOf = a => (a.teile || []).map(byNr).filter(Boolean);
 
 /** Bestand = Serverstand + Wirkung der noch nicht gesendeten Vorgänge. */
 function stockAt(nr, ort) {
@@ -84,10 +90,12 @@ function effFor(op) {
   const L = lagerName(), out = [];
   const add = (nr, ort, d) => { if (d) out.push({ nr, ort, d }); };
   for (const l of op.lines || []) {
-    const q = Math.abs(l.menge);
+    const q = Math.abs(l.menge), a = byNr(l.nr);
+    // ein Set bucht seine Bestandteile ab (wie im Script)
+    const nrs = a && a.art === 'Set' ? (a.teile || []) : [l.nr];
     switch (op.art) {
-      case 'Verkauf': add(l.nr, op.ort, -q); break;
-      case 'Rückgabe': add(l.nr, op.ort, q); break;
+      case 'Verkauf': nrs.forEach(nr => add(nr, op.ort, -q)); break;
+      case 'Rückgabe': nrs.forEach(nr => add(nr, op.ort, q)); break;
       case 'Lieferung': add(l.nr, L, -q); add(l.nr, op.ort, q); break;
       case 'Rücklieferung': add(l.nr, op.ort, -q); add(l.nr, L, q); break;
       case 'Wareneingang': add(l.nr, L, q); break;
@@ -120,7 +128,7 @@ async function sync() {
   try {
     if (queue.length) {
       const batch = queue.slice(0, 40);
-      const ops = batch.map(o => { const c = Object.assign({}, o); delete c._eff; delete c._label; return c; });
+      const ops = batch.map(o => { const c = Object.assign({}, o); for (const k of Object.keys(c)) if (k[0] === '_') delete c[k]; return c; });
       ui.inflight = new Set(batch.map(o => o.id));
       let j;
       try { j = await api('book', { ops }); } finally { ui.inflight = null; }
@@ -233,7 +241,7 @@ function zubSVG(a) {
   const c = /schwarz/i.test(n) ? '#2a2a30' : '#eef0f2';
   return `<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 30c8 0 8-18 16-18s6 12 12 12" stroke="${c}" stroke-width="3" fill="none" stroke-linecap="round"/><rect x="29" y="18" width="8" height="10" rx="2" fill="${c}" stroke="#8a9096"/><rect x="3" y="27" width="7" height="6" rx="1.5" fill="#8a9096"/></svg>`;
 }
-const artImg = a => imgs[a.nr] ? `<img src="${imgs[a.nr]}" alt="">` : (a.art === 'Zubehör' ? zubSVG(a) : starSVG(a));
+const artImg = a => imgs[a.nr] ? `<img src="${imgs[a.nr]}" alt="">` : (a.art === 'Stern' ? starSVG(a) : zubSVG(a));
 
 /* ---------- Grundgerüst ---------- */
 function render() {
@@ -324,7 +332,7 @@ function renderKasse(m) {
         </div>
       </div>
     </aside>
-    <footer class="foot"><div class="last" id="last"></div></footer>
+    <footer class="foot"><div class="last" id="last"></div><button class="btn zwbtn" data-act="zwischensumme">Zwischensumme</button></footer>
   </div>`;
   $('q').addEventListener('input', e => { ui.q = e.target.value; renderGrid(); });
   const ko = $('kOrt'); if (ko) ko.addEventListener('change', e => { cfg.ort = e.target.value; LS.set('cfg', cfg); renderGrid(); });
@@ -332,7 +340,7 @@ function renderKasse(m) {
 }
 function filterKeys() {
   const keys = new Map();
-  arts().filter(a => a.art === ui.tab).forEach(a => Object.entries(a.filter || {}).forEach(([k, vs]) => {
+  arts().filter(a => tabOf(a) === ui.tab).forEach(a => Object.entries(a.filter || {}).forEach(([k, vs]) => {
     if (!keys.has(k)) keys.set(k, new Map());
     vs.forEach(v => keys.get(k).set(v, (keys.get(k).get(v) || 0) + 1));
   }));
@@ -353,19 +361,22 @@ function renderFilters() {
       if (ui.pop === k) pop = `<div class="pop" id="pop">${list.map(chip).join('')}${sel.size ? `<button class="chip" data-fclear="${esc(k)}">Alle</button>` : ''}</div>`;
     }
   }
-  f.innerHTML = `<div class="frow">${row}<div class="sort"><button data-sort="renner" aria-pressed="${ui.sort === 'renner'}">Renner zuerst</button><button data-sort="nr" aria-pressed="${ui.sort === 'nr'}">Nr.</button></div></div>${pop}`;
+  f.innerHTML = `<div class="frow">${row}</div>${pop}`;
 }
 function visible() {
   const q = ui.q.trim().toLowerCase();
-  let list = arts().filter(a => a.art === ui.tab);
+  let list = arts().filter(a => tabOf(a) === ui.tab);
   if (q) list = list.filter(a => a.nr.toLowerCase().startsWith(q) || a.kurz.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
-  else for (const [k, sel] of Object.entries(ui.filters)) if (sel.size) list = list.filter(a => (a.filter[k] || []).some(v => sel.has(v)));
-  const ren = (st && st.renner) || {};
-  if (ui.sort === 'renner') list = [...list].sort((a, b) => (ren[b.nr] || 0) - (ren[a.nr] || 0) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
-  else list = [...list].sort((a, b) => a.nr.localeCompare(b.nr, 'de', { numeric: true }));
-  return list;
+  else for (const [k, sel] of Object.entries(ui.filters)) if (sel.size) list = list.filter(a => ((a.filter || {})[k] || []).some(v => sel.has(v)));
+  return [...list].sort((a, b) => (a.art === 'Set') - (b.art === 'Set') || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
 }
 function stockLabel(a) {
+  if (a.art === 'Set') { // so viele Sets, wie das knappste Teil hergibt
+    const t = teileOf(a);
+    if (!t.length) return `<span class="stock out">leer</span>`;
+    const s = Math.min(...t.map(x => stockAt(x.nr, cfg.ort)));
+    return s <= 0 ? `<span class="stock out">${s < 0 ? s : 'leer'}</span>` : `<span class="stock">${s} da</span>`;
+  }
   const s = stockAt(a.nr, cfg.ort), min = minAt(a, cfg.ort);
   if (s <= 0) return `<span class="stock out">${s < 0 ? s : 'leer'}</span>`;
   return `<span class="stock${s < min ? ' low' : ''}">${s < min ? '⚠ ' : ''}${s} da</span>`;
@@ -403,10 +414,18 @@ function renderZbar() {
   const a = ui.lastStar && byNr(ui.lastStar);
   if (!a) { z.innerHTML = `<span class="zt">Stern antippen – passendes Zubehör erscheint hier.</span>`; return; }
   const zs = (a.zubehoer || []).map(byNr).filter(x => x && x.preis != null);
-  z.innerHTML = `<span class="zt">Zu <b>${esc(a.kurz)}</b>:</span>` + (zs.length ? zs.map(x => {
+  // Angebote/Sets, deren Teile alle zum Stern passen – vorne, damit sie in der Leiste sichtbar sind.
+  // Der Ständer zählt im Angebot für jede Sterngröße als passend (Wunsch Inhaber), einzeln weiter erst ab 60 cm.
+  const passt = new Set(a.zubehoer || []);
+  const passtTeil = t => passt.has(t) || /Ständer/i.test(((byNr(t) || {}).name || '') + ' ' + ((byNr(t) || {}).kurz || ''));
+  const sets = arts().filter(x => x.art === 'Set' && x.preis != null && (x.teile || []).length && x.teile.every(passtTeil));
+  const btn = (x, cls) => {
     const q = ui.cart.get(x.nr) || 0;
-    return `<button class="zbtn" data-add="${esc(x.nr)}">${imgs[x.nr] ? `<img src="${imgs[x.nr]}" alt="">` : zubSVG(x)}+ ${esc(x.kurz)} <span class="num">${eur(x.preis)}</span>${q ? `<span class="zq">${q}</span>` : ''}</button>`;
-  }).join('') : `<span class="zt">kein Zubehör hinterlegt</span>`);
+    return `<button class="zbtn${cls}" data-add="${esc(x.nr)}">${imgs[x.nr] ? `<img src="${imgs[x.nr]}" alt="">` : zubSVG(x)}+ ${esc(x.kurz)} <span class="num">${eur(x.preis)}</span>${q ? `<span class="zq">${q}</span>` : ''}</button>`;
+  };
+  z.innerHTML = `<span class="zt">Zu <b>${esc(a.kurz)}</b>:</span>` + (zs.length || sets.length
+    ? sets.map(x => btn(x, ' angebot')).join('') + zs.map(x => btn(x, '')).join('')
+    : `<span class="zt">kein Zubehör hinterlegt</span>`);
 }
 const cartTotal = () => { let t = 0; ui.cart.forEach((q, nr) => { const a = byNr(nr); t += q * ((a && a.preis) || 0); }); return t; };
 function renderCart() {
@@ -465,16 +484,67 @@ function revertSale() {
   const i = queue.findIndex(o => o.id === l.id);
   // Noch nicht unterwegs → einfach aus der Warteschlange nehmen; sonst Storno buchen.
   if (i >= 0 && !(ui.inflight && ui.inflight.has(l.id))) { queue.splice(i, 1); LS.set('queue', queue); }
-  else enqueue({ art: 'Storno', ref: l.id, ort: l.ort, _eff: (l.eff || []).map(e => ({ nr: e.nr, ort: e.ort, d: -e.d })) });
+  else enqueue({ art: 'Storno', ref: l.id, ort: l.ort, _eff: (l.eff || []).map(e => ({ nr: e.nr, ort: e.ort, d: -e.d })), _sale: { art: l.mode, lines: l.lines } });
   lastSale = null; LS.del('lastSale');
   toast(l.mode === 'Rückgabe' ? 'Rückgabe zurückgenommen' : 'Verkauf zurückgenommen · Bestand wiederhergestellt');
   renderGrid(); renderLast(); renderStatus();
 }
 
+/* ---------- Rubriken (Magic-Sterne / Blumen-Sterne / Zubehör) ---------- */
+const ZUB_RUBRIK = 'Zubehör';
+const rubOf = a => !a ? 'Sonstige' : a.art === 'Stern' ? (katOf(a) || 'Sterne ohne Kategorie') : ZUB_RUBRIK;
+/** Reihenfolge: Magic, Blumen, weitere Sterne-Kategorien, Zubehör, Rest. Die festen Rubriken immer. */
+function rubriken(extra) {
+  const r = [...KAT_REIHE];
+  [...new Set(extra)].sort((a, b) => a.localeCompare(b, 'de')).forEach(k => { if (!r.includes(k) && k !== ZUB_RUBRIK && k !== 'Sonstige') r.push(k); });
+  r.push(ZUB_RUBRIK);
+  if (extra.includes('Sonstige')) r.push('Sonstige');
+  return r;
+}
+
+/* ---------- Zwischensumme (Stand) ---------- */
+/** Heute verkaufte Stück je Artikel an einem Stand: Serverstand + noch nicht gesendete Vorgänge von heute. */
+function standVerkauft(ort) {
+  // Serverstand nur, wenn er von heute ist (sonst z. B. morgens offline: noch der Stand von gestern)
+  const heute = dayKey(new Date()), v = (st && st.verkauft) || {};
+  const n = Object.assign({}, v.tag === heute ? ((v.orte || {})[ort] || {}) : {});
+  for (const op of queue) {
+    if (op.ort !== ort || dayKey(new Date(op.zeit)) !== heute) continue;
+    let sign = 0, lines = op.lines;
+    if (op.art === 'Verkauf') sign = 1;
+    else if (op.art === 'Rückgabe') sign = -1;
+    else if (op.art === 'Storno' && op._sale) { sign = op._sale.art === 'Rückgabe' ? 1 : -1; lines = op._sale.lines; }
+    for (const l of (sign && lines) || []) n[l.nr] = (n[l.nr] || 0) + sign * Math.abs(l.menge);
+  }
+  return n;
+}
+function openZwischensumme() {
+  const ort = cfg.ort, per = {};
+  Object.entries(standVerkauft(ort)).forEach(([nr, q]) => {
+    const a = byNr(nr), k = rubOf(a);
+    per[k] = per[k] || { n: 0, u: 0 };
+    per[k].n += q; per[k].u += q * ((a && a.preis) || 0);
+  });
+  const rows = rubriken(Object.keys(per)).filter(k => per[k] || KAT_REIHE.includes(k) || k === ZUB_RUBRIK);
+  const sum = Object.values(per).reduce((s, v) => ({ n: s.n + v.n, u: s.u + v.u }), { n: 0, u: 0 });
+  const last = ui.lastSync ? new Date(ui.lastSync).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'noch nie';
+  $('layer').innerHTML = `<div class="scrim" id="scrim"><div class="pad" style="width:min(440px,100%)" role="dialog" aria-label="Zwischensumme">
+    <h3>Zwischensumme ${esc(ort)} · heute</h3>
+    <p class="note">Alle Verkäufe von heute (${new Date().toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit' })}) bis jetzt, Rückgaben abgezogen.</p>
+    <div class="zsum"><table><thead><tr><th></th><th class="n">Stück</th><th class="n">Summe</th></tr></thead><tbody>
+      ${rows.map(k => { const v = per[k] || { n: 0, u: 0 }; return `<tr><td>${esc(k)}</td><td class="n">${v.n}</td><td class="n">${eur(v.u)}</td></tr>`; }).join('')}
+      <tr class="ges"><td>Gesamt</td><td class="n">${sum.n}</td><td class="n">${eur(sum.u)}</td></tr>
+    </tbody></table></div>
+    <p class="note">Summe = Stück × aktueller Preis. Angebote zählen beim Zubehör als 1 Stück zum Angebotspreis.<br>
+      Letzter Abgleich: ${last}${queue.length ? ` · ${queue.length} Buchung(en) noch nicht gesendet, sind aber enthalten` : ''}.</p>
+    <div class="acts" style="margin-top:12px"><button class="btn primary" data-act="closeLayer" style="grid-column:1/-1">Schließen</button></div>
+  </div></div>`;
+}
+
 /* ---------- Übersicht (Inhaber) ---------- */
 function needs() {
   const L = lagerName(), out = { bestellen: [], nachliefern: [] };
-  arts().forEach(a => {
+  waren().forEach(a => {
     if (stockAt(a.nr, L) < minAt(a, L)) out.bestellen.push(a);
     staende().forEach(o => { if (stockAt(a.nr, o.name) < minAt(a, o.name)) out.nachliefern.push({ a, ort: o.name }); });
   });
@@ -484,7 +554,7 @@ function renderOver(m) {
   const orte = [lager(), ...staende()].filter(Boolean), nd = needs(), L = lagerName();
   const offen = (st && st.offenBestellt) || {};
   const q = ui.over.q.trim().toLowerCase();
-  let list = [...arts()].sort((a, b) => (a.art === b.art ? 0 : a.art === 'Stern' ? -1 : 1) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
+  let list = [...waren()].sort((a, b) => (a.art === b.art ? 0 : a.art === 'Stern' ? -1 : 1) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
   if (q) list = list.filter(a => a.nr.toLowerCase().startsWith(q) || a.kurz.toLowerCase().includes(q));
   if (ui.over.nur) list = list.filter(a => orte.some(o => stockAt(a.nr, o.name) < minAt(a, o.name)));
   m.innerHTML = `<div class="page"><div class="wrap">
@@ -551,7 +621,7 @@ function suggestion(a) {
 function renderBook(m) {
   const def = BOOK[ui.book.art], orte = bookOrt(), L = lagerName(), o = ui.book.ort;
   const q = ui.book.q.trim().toLowerCase();
-  let list = [...arts()].sort((a, b) => (a.art === b.art ? 0 : a.art === 'Stern' ? -1 : 1) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
+  let list = [...waren()].sort((a, b) => (a.art === b.art ? 0 : a.art === 'Stern' ? -1 : 1) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
   if (q) list = list.filter(a => a.nr.toLowerCase().startsWith(q) || a.kurz.toLowerCase().includes(q));
   const showStand = o && o !== L;
   const set = Object.entries(ui.book.qty).filter(([, v]) => v !== '' && v != null && !isNaN(v) && (ui.book.art === 'Inventur' || Number(v) !== 0));
@@ -629,19 +699,36 @@ function renderReport(m) {
   const rows = moves.filter(x => {
     const z = new Date(x.zeit); if (z < von || z >= bis) return false;
     if (x.art === 'Verkauf' || x.art === 'Rückgabe') return true;
-    const mm = /^Storno von (.+)$/.exec(x.notiz || '');
+    const mm = /^Storno von (\S+)/.exec(x.notiz || '');
     return x.art === 'Storno' && mm && saleVg.has(mm[1]);
   });
-  const per = {}, perDay = {}, perOrt = {};
+  const per = {}, perDay = {}, perOrt = {}, inSets = {};
   rows.forEach(x => {
-    const n = -x.menge, a = byNr(x.nr), p = (a && a.preis) || 0, dk = dayKey(new Date(x.zeit));
+    const n = -x.menge;
+    // Set-Bestandteile: kein Umsatz (zählt beim Set), aber für die Nachbestellung mitzählen
+    if ((x.notiz || '').includes('Teil von Set ')) { inSets[x.nr] = (inSets[x.nr] || 0) + n; return; }
+    const a = byNr(x.nr), p = (a && a.preis) || 0, dk = dayKey(new Date(x.zeit));
     per[x.nr] = per[x.nr] || { n: 0, u: 0 }; per[x.nr].n += n; per[x.nr].u += n * p;
     perDay[dk] = perDay[dk] || { n: 0, u: 0 }; perDay[dk].n += n; perDay[dk].u += n * p;
     perOrt[x.ort] = perOrt[x.ort] || { n: 0, u: 0 }; perOrt[x.ort].n += n; perOrt[x.ort].u += n * p;
   });
   const sumN = Object.values(per).reduce((s, v) => s + v.n, 0), sumU = Object.values(per).reduce((s, v) => s + v.u, 0);
   const verk = new Set(rows.filter(x => x.art === 'Verkauf').map(x => x.vorgang)).size;
-  const top = Object.entries(per).filter(([, v]) => v.n).sort((a, b) => b[1].n - a[1].n);
+  // Verkaufte Artikel nach Rubriken, je Rubrik nach Stück absteigend, mit aktuellem Bestand
+  const sold = [...new Set([...Object.keys(per), ...Object.keys(inSets)])]
+    .map(nr => ({ nr, a: byNr(nr), n: (per[nr] || {}).n || 0, u: (per[nr] || {}).u || 0, teil: inSets[nr] || 0 }))
+    .filter(x => x.n || x.teil);
+  const orte = [lager(), ...staende()].filter(Boolean);
+  const rubs = rubriken(sold.map(x => rubOf(x.a))).map(k => {
+    const list = sold.filter(x => rubOf(x.a) === k).sort((a, b) => (b.n + b.teil) - (a.n + a.teil) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
+    return { k, list, n: list.reduce((s, x) => s + x.n, 0), u: list.reduce((s, x) => s + x.u, 0) };
+  }).filter(g => g.list.length);
+  const cols = 4 + orte.length;
+  const stockCells = x => orte.map(o => {
+    if (!x.a || x.a.art === 'Set') return `<td class="n"></td>`;
+    const s = stockAt(x.nr, o.name), mi = minAt(x.a, o.name);
+    return `<td class="n ${s < mi ? 'bad' : ''}" title="Mindestbestand ${mi}">${s}</td>`;
+  }).join('');
   const days = Object.entries(perDay).sort((a, b) => a[0] < b[0] ? 1 : -1);
   const nd = needs();
   const ranges = [['heute', 'Heute'], ['gestern', 'Gestern'], ['7', '7 Tage'], ['saison', 'Saison'], ['frei', 'Zeitraum']];
@@ -661,9 +748,13 @@ function renderReport(m) {
       ${Object.entries(perOrt).map(([o, v]) => `<div class="card"><div class="k">${esc(o)}</div><div class="v">${eur(v.u)}</div></div>`).join('')}
     </div>
     <h3>Verkaufte Artikel</h3>
-    ${top.length ? `<div class="tablewrap"><table><thead><tr><th>Nr</th><th>Artikel</th><th class="n">Stück</th><th class="n">Umsatz</th></tr></thead><tbody>
-      ${top.map(([nr, v]) => { const a = byNr(nr); return `<tr><td class="num">${esc(nr)}</td><td>${esc(a ? a.kurz : nr)}</td><td class="n">${v.n}</td><td class="n">${eur(v.u)}</td></tr>`; }).join('')}
-    </tbody></table></div>` : `<p class="note">${r.loading ? 'Lädt …' : 'Im gewählten Zeitraum nichts verkauft.'}</p>`}
+    ${rubs.length ? `<div class="tablewrap"><table><thead><tr><th>Nr</th><th>Artikel</th><th class="n">Stück</th><th class="n">Umsatz</th>${orte.map(o => `<th class="n">Bestand ${esc(o.name)}</th>`).join('')}</tr></thead><tbody>
+      ${rubs.map(g => `<tr class="rub"><td colspan="${cols}">${esc(g.k)}</td></tr>` +
+        g.list.map(x => `<tr><td class="num">${esc(x.nr)}</td><td>${esc(x.a ? x.a.kurz : x.nr)}</td>
+          <td class="n">${x.n}${x.teil ? ` <span class="teil">+${x.teil} in Angeboten</span>` : ''}</td><td class="n">${eur(x.u)}</td>${stockCells(x)}</tr>`).join('') +
+        `<tr class="sub"><td></td><td>Summe ${esc(g.k)}</td><td class="n">${g.n}</td><td class="n">${eur(g.u)}</td>${orte.map(() => '<td></td>').join('')}</tr>`).join('')}
+    </tbody></table></div>
+    <p class="note">Bestand = aktueller Stand, rot = unter Mindestbestand. „+n in Angeboten“: zusätzlich in Angeboten/Sets verkauft (Umsatz steht beim Angebot).</p>` : `<p class="note">${r.loading ? 'Lädt …' : 'Im gewählten Zeitraum nichts verkauft.'}</p>`}
     ${days.length > 1 ? `<h3>Nach Tagen</h3><div class="tablewrap"><table><thead><tr><th>Tag</th><th class="n">Stück</th><th class="n">Umsatz</th></tr></thead><tbody>
       ${days.map(([d, v]) => `<tr><td>${new Date(d + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })}</td><td class="n">${v.n}</td><td class="n">${eur(v.u)}</td></tr>`).join('')}
     </tbody></table></div>` : ''}
@@ -791,7 +882,6 @@ document.addEventListener('click', e => {
   if (d.pop) { ui.pop = ui.pop === d.pop ? null : d.pop; return renderFilters(); }
   if (d.f) { const s = ui.filters[d.f] = ui.filters[d.f] || new Set(); s.has(d.v) ? s.delete(d.v) : s.add(d.v); renderFilters(); return renderGrid(); }
   if (d.fclear) { ui.filters[d.fclear] = new Set(); ui.pop = null; renderFilters(); return renderGrid(); }
-  if (d.sort) { ui.sort = d.sort; renderFilters(); return renderGrid(); }
   if (d.m) { ui.mode = d.m; return renderCart(); }
   if (d.range) { ui.report.range = d.range; return renderView(); }
   if (d.dropfail !== undefined) { failed.splice(+d.dropfail, 1); LS.set('failed', failed); renderView(); return renderStatus(); }
@@ -802,6 +892,7 @@ document.addEventListener('click', e => {
     case 'revert': return armed(t, 'Sicher? Nochmal tippen', revertSale);
     case 'ctoggle': ui.open = !ui.open; return renderCart();
     case 'settings': return openSettings();
+    case 'zwischensumme': return openZwischensumme();
     case 'closeLayer': $('layer').innerHTML = ''; return;
     case 'syncNow': $('layer').innerHTML = ''; ui.report.moves = null; return sync();
     case 'retry': return sync();
@@ -809,8 +900,8 @@ document.addEventListener('click', e => {
       if (queue.length) { toast('Erst abmelden, wenn alles gesendet ist.', true); return; }
       return armed(t, 'Wirklich abmelden?', () => { LS.del('cfg'); LS.del('state'); LS.del('lastSale'); cfg = null; st = null; $('layer').innerHTML = ''; ui.setup = { api: '', step: 'pin', orte: [] }; render(); });
     case 'overNur': ui.over.nur = !ui.over.nur; return renderView();
-    case 'suggest': arts().forEach(a => { const s = suggestion(a); if (s) ui.book.qty[a.nr] = s; }); return renderView();
-    case 'suggestInv': arts().forEach(a => { ui.book.qty[a.nr] = Math.max(0, stockAt(a.nr, ui.book.ort)); }); return renderView();
+    case 'suggest': waren().forEach(a => { const s = suggestion(a); if (s) ui.book.qty[a.nr] = s; }); return renderView();
+    case 'suggestInv': waren().forEach(a => { ui.book.qty[a.nr] = Math.max(0, stockAt(a.nr, ui.book.ort)); }); return renderView();
     case 'bookClear': ui.book.qty = {}; return renderView();
     case 'bookGo': return bookGo();
     case 'reloadMoves': ui.report.moves = null; return loadMoves();

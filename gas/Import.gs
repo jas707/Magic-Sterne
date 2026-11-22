@@ -308,6 +308,7 @@ function planImport_(quellen, orte, bestand) {
   bestand.rows.forEach(function (r) {
     var nr = String(r[H['Nr']]), art = String(r[H['Art']]), kat = H['Filter: Kategorie'] !== undefined ? String(r[H['Filter: Kategorie']]) : '';
     if (imp[nrKey_(nr)] || /^nein$/i.test(String(r[H['Aktiv']]).trim())) return;
+    if (artTyp_(art) === 'Set') return; // Sets stehen in keiner Bestandsliste, werden von Hand gepflegt
     var betroffen = /zub/i.test(art) ? zubImport : (kat ? plan.kategorien.indexOf(kat) >= 0 : plan.kategorien.length > 0);
     if (betroffen) plan.deaktivieren.push(nr);
   });
@@ -388,6 +389,61 @@ function menuZubehoer() {
     'Blumen-Sterne: ' + ZUB_REIHENFOLGE_['Blumen-Sterne'].join(' → ') + '\n' +
     '(Ständer nur ab 60 cm)\n\nVon Hand geänderte Einträge gehen dabei verloren. Fortfahren?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
   ui.alert('Zubehör bei ' + resetZubehoer_() + ' Sternen neu gesetzt. Auf den Geräten die App neu laden.');
+}
+
+/**
+ * Angebots-Sets: mehrere Zubehörteile zu einem Set-Preis. Beim Verkauf werden die
+ * Bestandteile vom Bestand abgebucht; im Bericht zählt das Set mit seinem Preis.
+ * In der Kasse erscheint ein Set beim Stern, wenn alle Bestandteile in dessen Zubehör stehen
+ * (Ausnahme: der Ständer gilt im Set für jede Sterngröße als passend).
+ */
+var SETS_ = [
+  { nr: 'S1', name: 'Angebot Kabel + LED 4W', kurz: 'Angebot Kabel + LED 4W', preis: 9, teile: ['Kabel E14', 'LED E14 4W'] },
+  { nr: 'S2', name: 'Angebot Kabel + LED 8W', kurz: 'Angebot Kabel + LED 8W', preis: 9, teile: ['Kabel E14', 'LED E14 8W'] },
+  { nr: 'S3', name: 'Ständer mit LED 4W (LED gratis)', kurz: 'Ständer + LED 4W', preis: 27.9, teile: ['Ständer', 'LED E14 4W'] },
+  { nr: 'S4', name: 'Ständer mit LED 8W (LED gratis)', kurz: 'Ständer + LED 8W', preis: 27.9, teile: ['Ständer', 'LED E14 8W'] }
+];
+
+/** Legt fehlende Sets S1–S4 an (vorhandene Zeilen bleiben unverändert). Gibt eine Meldung zurück. */
+function createSets_() {
+  ensureArtColumns_();
+  var t = readTable_(SH.ART), sh = t.sheet, H = t.idx;
+  sh.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Stern', 'Zubehör', 'Set']).build());
+  var zub = t.rows.filter(function (r) { return /zub/i.test(String(r[H['Art']])) && truthy_(r[H['Aktiv']]); })
+    .map(function (r) { return { nr: nr_(r[H['Nr']]), typ: zubTyp_(String(r[H['Name']])) }; });
+  var vorhanden = {};
+  t.rows.forEach(function (r) { vorhanden[nr_(r[H['Nr']])] = true; });
+  var neu = [], fehler = [];
+  SETS_.forEach(function (s) {
+    if (vorhanden[s.nr]) return;
+    var teile = s.teile.map(function (typ) {
+      var hit = zub.filter(function (z) { return z.typ.indexOf(typ) === 0; });
+      if (hit.length !== 1) fehler.push(s.nr + ': ' + (hit.length ? 'mehrere' : 'kein') + ' Zubehör vom Typ „' + typ + '“' + (hit.length ? ' (' + hit.map(function (z) { return z.nr; }).join(', ') + ')' : ''));
+      return hit[0] && hit[0].nr;
+    });
+    if (teile.some(function (x) { return !x; })) return;
+    var row = t.head.map(function () { return ''; });
+    row[H['Nr']] = s.nr; row[H['Name']] = s.name; row[H['Kurzname']] = s.kurz; row[H['Art']] = 'Set';
+    row[H['Preis']] = s.preis; row[H['Aktiv']] = 'ja'; row[H['Bestandteile']] = teile.join(', ');
+    neu.push(row);
+  });
+  if (neu.length) {
+    var start = sh.getLastRow() + 1;
+    sh.getRange(start, 1, neu.length, t.head.length).setNumberFormat('@');
+    sh.getRange(start, H['Preis'] + 1, neu.length, 1).setNumberFormat('#,##0.00 €');
+    sh.getRange(start, 1, neu.length, t.head.length).setValues(neu);
+  }
+  return (neu.length ? neu.length + ' Set(s) angelegt: ' + neu.map(function (r) { return r[H['Nr']] + ' ' + r[H['Kurzname']] + ' (' + r[H['Bestandteile']] + ')'; }).join('; ') + '.' : 'Keine neuen Sets angelegt.') +
+    (fehler.length ? '\n\nNicht angelegt, bitte von Hand ergänzen:\n' + fehler.join('\n') : '');
+}
+
+function menuSets() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('Angebots-Sets anlegen',
+    'Im Blatt „Artikel“ werden diese Sets angelegt (falls noch nicht vorhanden):\n\n' +
+    SETS_.map(function (s) { return s.nr + '  ' + s.kurz + '  ' + s.preis.toFixed(2).replace('.', ',') + ' €'; }).join('\n') +
+    '\n\nPreise und Bestandteile kannst du danach im Blatt ändern. Fortfahren?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  ui.alert(createSets_() + '\n\nAuf den Geräten die App neu laden.');
 }
 
 /* ---------- Schreiben ---------- */
