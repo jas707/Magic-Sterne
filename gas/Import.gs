@@ -342,7 +342,7 @@ var ZUB_REIHENFOLGE_ = {
 function zubTyp_(name) {
   var n = String(name), sockel = /E\s?27/i.test(n) ? 'E27' : /E\s?14/i.test(n) ? 'E14' : '';
   var watt = (/(\d+)\s?W(att)?\b/i.exec(n) || [])[1];
-  if (/Ständer/i.test(n)) return 'Ständer';
+  if (/Ständer/i.test(n)) { var bl = /Blume\s*([SML])\b/i.exec(n); return bl ? 'Ständer Blume ' + bl[1].toUpperCase() : 'Ständer'; }
   if (/LED|Leuchtmittel|Birne/i.test(n)) return ('LED ' + sockel + (watt ? ' ' + watt + 'W' : '')).replace(/\s+/g, ' ').trim();
   if (/Kabel/i.test(n)) return ('Kabel ' + sockel).trim();
   return 'Sonstiges';
@@ -395,54 +395,104 @@ function menuZubehoer() {
  * Angebots-Sets: mehrere Zubehörteile zu einem Set-Preis. Beim Verkauf werden die
  * Bestandteile vom Bestand abgebucht; im Bericht zählt das Set mit seinem Preis.
  * In der Kasse erscheint ein Set beim Stern, wenn alle Bestandteile in dessen Zubehör stehen
- * (Ausnahme: der Ständer gilt im Set für jede Sterngröße als passend).
+ * (Ausnahme: der Ständer gilt im Set für jede Sterngröße als passend). Steht beim Set eine
+ * „Filter: Kategorie“, erscheint es nur bei Sternen dieser Kategorie.
+ * teile = Muster auf den Zubehör-Typ (zubTyp_), je Muster muss genau ein Artikel passen.
  */
 var SETS_ = [
-  { nr: 'S1', name: 'Angebot Kabel + LED 4W', kurz: 'Angebot Kabel + LED 4W', preis: 9, teile: ['Kabel E14', 'LED E14 4W'] },
-  { nr: 'S2', name: 'Angebot Kabel + LED 8W', kurz: 'Angebot Kabel + LED 8W', preis: 9, teile: ['Kabel E14', 'LED E14 8W'] },
-  { nr: 'S3', name: 'Ständer mit LED 4W (LED gratis)', kurz: 'Ständer + LED 4W', preis: 27.9, teile: ['Ständer', 'LED E14 4W'] },
-  { nr: 'S4', name: 'Ständer mit LED 8W (LED gratis)', kurz: 'Ständer + LED 8W', preis: 27.9, teile: ['Ständer', 'LED E14 8W'] }
+  { nr: 'S1', name: 'Kabel + LED 4W', kurz: 'Kabel + LED 4W', preis: 9, teile: [/^Kabel E14$/, /^LED E14 4W$/] },
+  { nr: 'S2', name: 'Kabel + LED 8W', kurz: 'Kabel + LED 8W', preis: 9, teile: [/^Kabel E14$/, /^LED E14 8W$/] },
+  { nr: 'S3', name: 'Ständer mit LED 4W (LED gratis)', kurz: 'Ständer + LED 4W', preis: 29.9, teile: [/^Ständer$/, /^LED E14 4W$/] },
+  { nr: 'S4', name: 'Ständer mit LED 8W (LED gratis)', kurz: 'Ständer + LED 8W', preis: 29.9, teile: [/^Ständer$/, /^LED E14 8W$/] },
+  { nr: 'S5', name: 'Ständer Blume S mit LED 12W', kurz: 'Blume S + LED 12W', preis: 39.5, teile: [/^Ständer Blume S$/, /^LED\b.*\b12W$/], kategorie: 'Blumen-Sterne' },
+  { nr: 'S6', name: 'Ständer Blume M mit LED 12W', kurz: 'Blume M + LED 12W', preis: 44.5, teile: [/^Ständer Blume M$/, /^LED\b.*\b12W$/], kategorie: 'Blumen-Sterne' }
 ];
+/** Zubehör, das für die Sets gebraucht und bei Bedarf angelegt wird (Nr = nächste freie Z-Nummer). */
+var SET_ZUBEHOER_ = [
+  { name: 'Ständer Blume S', kurz: 'Ständer Blume S', preis: 35 },
+  { name: 'Ständer Blume M', kurz: 'Ständer Blume M', preis: 40 }
+];
+function fmtEur_(v) { return Number(v).toFixed(2).replace('.', ',') + ' €'; }
 
-/** Legt fehlende Sets S1–S4 an (vorhandene Zeilen bleiben unverändert). Gibt eine Meldung zurück. */
+/**
+ * Bringt Sets und Set-Zubehör im Blatt „Artikel“ auf den Stand von SETS_/SET_ZUBEHOER_:
+ * fehlende Artikel werden angelegt; bei vorhandenen Sets werden Name, Kurzname, Preis und
+ * Kategorie überschrieben, Bestandteile nur ergänzt, wenn leer. Gibt eine Meldung zurück.
+ */
 function createSets_() {
   ensureArtColumns_();
-  var t = readTable_(SH.ART), sh = t.sheet, H = t.idx;
+  var sh = ss_().getSheetByName(SH.ART);
   sh.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['Stern', 'Zubehör', 'Set']).build());
-  var zub = t.rows.filter(function (r) { return /zub/i.test(String(r[H['Art']])) && truthy_(r[H['Aktiv']]); })
+  var meld = [], fehler = [];
+
+  // 1. Set-Zubehör anlegen, falls noch kein Artikel dieses Typs existiert
+  var t = readTable_(SH.ART), H = t.idx;
+  var zubTypen = t.rows.filter(function (r) { return artTyp_(r[H['Art']]) === 'Zubehör'; }).map(function (r) { return zubTyp_(String(r[H['Name']])); });
+  var zMax = 0;
+  t.rows.forEach(function (r) { var m = /^Z(\d+)$/i.exec(nr_(r[H['Nr']])); if (m) zMax = Math.max(zMax, Number(m[1])); });
+  var neuZ = SET_ZUBEHOER_.filter(function (z) { return zubTypen.indexOf(zubTyp_(z.name)) < 0; }).map(function (z) {
+    var row = t.head.map(function () { return ''; });
+    row[H['Nr']] = 'Z' + (++zMax); row[H['Name']] = z.name; row[H['Kurzname']] = z.kurz; row[H['Art']] = 'Zubehör';
+    row[H['Preis']] = z.preis; row[H['Aktiv']] = 'ja';
+    meld.push('Zubehör angelegt: ' + row[H['Nr']] + ' ' + z.kurz + ' ' + fmtEur_(z.preis) + ' (Bestand 0 – per Wareneingang buchen)');
+    return row;
+  });
+  appendRows_(sh, H, t.head.length, neuZ);
+
+  // 2. Sets anlegen oder aktualisieren
+  var all = sh.getDataRange().getValues(), head = all[0].map(function (h) { return String(h).trim(); });
+  H = {}; head.forEach(function (h, i) { H[h] = i; });
+  var zub = all.slice(1).filter(function (r) { return artTyp_(r[H['Art']]) === 'Zubehör' && truthy_(r[H['Aktiv']]); })
     .map(function (r) { return { nr: nr_(r[H['Nr']]), typ: zubTyp_(String(r[H['Name']])) }; });
-  var vorhanden = {};
-  t.rows.forEach(function (r) { vorhanden[nr_(r[H['Nr']])] = true; });
-  var neu = [], fehler = [];
+  var zeile = {};
+  all.forEach(function (r, i) { if (i) zeile[nr_(r[H['Nr']]).toUpperCase()] = i; });
+  var neu = [], geaendert = [];
   SETS_.forEach(function (s) {
-    if (vorhanden[s.nr]) return;
-    var teile = s.teile.map(function (typ) {
-      var hit = zub.filter(function (z) { return z.typ.indexOf(typ) === 0; });
-      if (hit.length !== 1) fehler.push(s.nr + ': ' + (hit.length ? 'mehrere' : 'kein') + ' Zubehör vom Typ „' + typ + '“' + (hit.length ? ' (' + hit.map(function (z) { return z.nr; }).join(', ') + ')' : ''));
-      return hit[0] && hit[0].nr;
+    var i = zeile[s.nr];
+    if (i !== undefined) {
+      geaendert.push(i);
+      var r = all[i], alt = r[H['Kurzname']] + ' ' + fmtEur_(Number(r[H['Preis']]) || 0);
+      r[H['Name']] = s.name; r[H['Kurzname']] = s.kurz; r[H['Preis']] = s.preis;
+      if (H['Filter: Kategorie'] !== undefined) r[H['Filter: Kategorie']] = s.kategorie || '';
+      if (nr_(r[H['Bestandteile']])) { meld.push(s.nr + ' aktualisiert: ' + alt + ' → ' + s.kurz + ' ' + fmtEur_(s.preis)); return; }
+    }
+    var teile = s.teile.map(function (re) {
+      var hit = zub.filter(function (z) { return re.test(z.typ); });
+      if (hit.length !== 1) fehler.push(s.nr + ': ' + (hit.length ? 'mehrere' : 'kein') + ' Zubehör passt zu ' + re + (hit.length ? ' (' + hit.map(function (z) { return z.nr; }).join(', ') + ')' : ''));
+      return hit.length === 1 ? hit[0].nr : null;
     });
     if (teile.some(function (x) { return !x; })) return;
-    var row = t.head.map(function () { return ''; });
+    if (i !== undefined) { all[i][H['Bestandteile']] = teile.join(', '); meld.push(s.nr + ' aktualisiert, Bestandteile ' + teile.join(', ')); return; }
+    var row = head.map(function () { return ''; });
     row[H['Nr']] = s.nr; row[H['Name']] = s.name; row[H['Kurzname']] = s.kurz; row[H['Art']] = 'Set';
     row[H['Preis']] = s.preis; row[H['Aktiv']] = 'ja'; row[H['Bestandteile']] = teile.join(', ');
+    if (H['Filter: Kategorie'] !== undefined) row[H['Filter: Kategorie']] = s.kategorie || '';
     neu.push(row);
+    meld.push(s.nr + ' angelegt: ' + s.kurz + ' ' + fmtEur_(s.preis) + ' (' + teile.join(' + ') + ')');
   });
-  if (neu.length) {
-    var start = sh.getLastRow() + 1;
-    sh.getRange(start, 1, neu.length, t.head.length).setNumberFormat('@');
-    sh.getRange(start, H['Preis'] + 1, neu.length, 1).setNumberFormat('#,##0.00 €');
-    sh.getRange(start, 1, neu.length, t.head.length).setValues(neu);
-  }
-  return (neu.length ? neu.length + ' Set(s) angelegt: ' + neu.map(function (r) { return r[H['Nr']] + ' ' + r[H['Kurzname']] + ' (' + r[H['Bestandteile']] + ')'; }).join('; ') + '.' : 'Keine neuen Sets angelegt.') +
+  // nur die geänderten Zeilen zurückschreiben (Rest des Blatts bleibt unberührt)
+  geaendert.forEach(function (i) { sh.getRange(i + 1, 1, 1, head.length).setValues([all[i]]); });
+  appendRows_(sh, H, head.length, neu);
+  return (meld.length ? meld.join('\n') : 'Nichts zu tun.') +
     (fehler.length ? '\n\nNicht angelegt, bitte von Hand ergänzen:\n' + fehler.join('\n') : '');
+}
+
+function appendRows_(sh, H, width, rows) {
+  if (!rows.length) return;
+  var start = sh.getLastRow() + 1;
+  sh.getRange(start, 1, rows.length, width).setNumberFormat('@');
+  sh.getRange(start, H['Preis'] + 1, rows.length, 1).setNumberFormat('#,##0.00 €');
+  sh.getRange(start, 1, rows.length, width).setValues(rows);
 }
 
 function menuSets() {
   var ui = SpreadsheetApp.getUi();
-  if (ui.alert('Angebots-Sets anlegen',
-    'Im Blatt „Artikel“ werden diese Sets angelegt (falls noch nicht vorhanden):\n\n' +
-    SETS_.map(function (s) { return s.nr + '  ' + s.kurz + '  ' + s.preis.toFixed(2).replace('.', ',') + ' €'; }).join('\n') +
-    '\n\nPreise und Bestandteile kannst du danach im Blatt ändern. Fortfahren?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  if (ui.alert('Angebote aktualisieren',
+    'Im Blatt „Artikel“ werden fehlendes Zubehör und Angebote angelegt und vorhandene Angebote auf diesen Stand gebracht ' +
+    '(Name, Preis, Kategorie – von Hand geänderte Angebotspreise werden überschrieben):\n\n' +
+    SET_ZUBEHOER_.map(function (z) { return 'Zubehör  ' + z.kurz + '  ' + fmtEur_(z.preis); }).join('\n') + '\n' +
+    SETS_.map(function (s) { return s.nr + '  ' + s.kurz + '  ' + fmtEur_(s.preis) + (s.kategorie ? '  (nur ' + s.kategorie + ')' : ''); }).join('\n') +
+    '\n\nFortfahren?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
   ui.alert(createSets_() + '\n\nAuf den Geräten die App neu laden.');
 }
 

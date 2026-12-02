@@ -3,7 +3,7 @@
    Daten kommen von der Apps-Script-Schnittstelle am Google Sheet. Buchungen werden
    zuerst lokal gepuffert (Warteschlange) und gesendet, sobald Netz da ist. */
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ---------- Speicher ---------- */
 const LS = {
@@ -338,9 +338,13 @@ function renderKasse(m) {
   const ko = $('kOrt'); if (ko) ko.addEventListener('change', e => { cfg.ort = e.target.value; LS.set('cfg', cfg); renderGrid(); });
   renderFilters(); renderZbar(); renderGrid(); renderCart(); renderLast();
 }
+/** Filter in der Kasse: nur noch die Kategorie bei den Sternen (Größe und Farbe auf Wunsch des Inhabers entfernt). */
+const KASSE_FILTER = ['Kategorie'];
 function filterKeys() {
   const keys = new Map();
+  if (ui.tab !== 'Stern') return keys;
   arts().filter(a => tabOf(a) === ui.tab).forEach(a => Object.entries(a.filter || {}).forEach(([k, vs]) => {
+    if (!KASSE_FILTER.includes(k)) return;
     if (!keys.has(k)) keys.set(k, new Map());
     vs.forEach(v => keys.get(k).set(v, (keys.get(k).get(v) || 0) + 1));
   }));
@@ -349,15 +353,16 @@ function filterKeys() {
 function renderFilters() {
   const f = $('filters'); if (!f) return;
   const keys = filterKeys();
+  f.hidden = !keys.size;
   let row = '', pop = '';
   for (const [k, vals] of keys) {
     const sel = ui.filters[k] || new Set();
     const list = [...vals.entries()].sort((a, b) => b[1] - a[1]).map(([v]) => v);
-    const chip = v => `<button class="chip" data-f="${esc(k)}" data-v="${esc(v)}" aria-pressed="${sel.has(v)}">${k === 'Farbe' ? `<span class="dot" style="background:${colorFor(v)}"></span>` : ''}${esc(v)}</button>`;
+    const chip = v => `<button class="chip" data-f="${esc(k)}" data-v="${esc(v)}" aria-pressed="${sel.has(v)}">${esc(v)}</button>`;
     if (list.length <= 3) row += list.map(chip).join('');
     else {
       row += `<button class="chip more" data-pop="${esc(k)}" aria-expanded="${ui.pop === k}">${esc(k)}${sel.size ? ` (${sel.size})` : ''} ▾</button>`;
-      row += [...sel].map(v => `<button class="chip" data-f="${esc(k)}" data-v="${esc(v)}" aria-pressed="true">${k === 'Farbe' ? `<span class="dot" style="background:${colorFor(v)}"></span>` : ''}${esc(v)}<span class="x">✕</span></button>`).join('');
+      row += [...sel].map(v => `<button class="chip" data-f="${esc(k)}" data-v="${esc(v)}" aria-pressed="true">${esc(v)}<span class="x">✕</span></button>`).join('');
       if (ui.pop === k) pop = `<div class="pop" id="pop">${list.map(chip).join('')}${sel.size ? `<button class="chip" data-fclear="${esc(k)}">Alle</button>` : ''}</div>`;
     }
   }
@@ -368,8 +373,26 @@ function visible() {
   let list = arts().filter(a => tabOf(a) === ui.tab);
   if (q) list = list.filter(a => a.nr.toLowerCase().startsWith(q) || a.kurz.toLowerCase().includes(q) || a.name.toLowerCase().includes(q));
   else for (const [k, sel] of Object.entries(ui.filters)) if (sel.size) list = list.filter(a => ((a.filter || {})[k] || []).some(v => sel.has(v)));
-  return [...list].sort((a, b) => (a.art === 'Set') - (b.art === 'Set') || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
+  return [...list].sort((a, b) => zubRang(a) - zubRang(b) || a.nr.localeCompare(b.nr, 'de', { numeric: true }));
 }
+/**
+ * Zubehör-Gruppen in Kasse und Angebotsleiste (Wunsch Inhaber): erst LED, dann Kabel, dann Ständer,
+ * zuletzt alle Angebote – Kabel+LED-Angebote und Ständer-Angebote je für sich.
+ */
+const ZUB_GRUPPEN = [['led', 'LED'], ['kabel', 'Kabel'], ['staender', 'Ständer'], ['sonst', 'Sonstiges'],
+  ['ang-licht', 'Angebote Kabel + LED'], ['ang-staender', 'Angebote Ständer']];
+const nameOf = a => (a.kurz || '') + ' ' + (a.name || '');
+function zubGruppe(a) {
+  if (a.art === 'Set') return /Ständer|Blume/i.test(nameOf(a)) || teileOf(a).some(t => /Ständer/i.test(nameOf(t))) ? 'ang-staender' : 'ang-licht';
+  const n = nameOf(a);
+  if (/Ständer/i.test(n)) return 'staender';
+  if (/LED|Leuchtmittel|Birne/i.test(n)) return 'led';
+  if (/Kabel/i.test(n)) return 'kabel';
+  return 'sonst';
+}
+const zubRang = a => a.art === 'Stern' ? -1 : ZUB_GRUPPEN.findIndex(([k]) => k === zubGruppe(a));
+/** Anzeigename; „Angebot“ vorne weglassen – die Farbe zeigt, dass es ein Angebot ist. */
+const kurzOf = a => a.art === 'Set' ? a.kurz.replace(/^Angebot:?\s+/i, '') : a.kurz;
 function stockLabel(a) {
   if (a.art === 'Set') { // so viele Sets, wie das knappste Teil hergibt
     const t = teileOf(a);
@@ -384,10 +407,15 @@ function stockLabel(a) {
 /** Reihenfolge der Kategorie-Gruppen in der Kasse; unbekannte folgen alphabetisch, ohne Kategorie zuletzt. */
 const KAT_REIHE = ['Magic-Sterne', 'Blumen-Sterne'];
 const katOf = a => ((a.filter && a.filter['Kategorie']) || [])[0] || '';
-/** Teilt die Liste in Kategorie-Gruppen, wenn sie mehr als eine Kategorie enthält (also kein Kategorie-Filter greift). */
+/** Teilt die Liste in Gruppen: Sterne nach Kategorie (wenn mehrere sichtbar), Zubehör nach ZUB_GRUPPEN. */
 function groups(list) {
+  if (ui.tab === 'Zubehör') { // Liste ist schon nach Gruppe sortiert
+    const gs = [...new Set(list.map(zubGruppe))];
+    if (gs.length < 2) return [{ kat: null, list }];
+    return gs.map(g => ({ kat: ZUB_GRUPPEN.find(([k]) => k === g)[1], list: list.filter(a => zubGruppe(a) === g) }));
+  }
   const kats = [...new Set(list.map(katOf))];
-  if (ui.tab !== 'Stern' || kats.length < 2) return [{ kat: null, list }];
+  if (kats.length < 2) return [{ kat: null, list }];
   const rank = k => k === '' ? 1e9 : KAT_REIHE.includes(k) ? KAT_REIHE.indexOf(k) : KAT_REIHE.length;
   kats.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, 'de'));
   return kats.map(kat => ({ kat, list: list.filter(a => katOf(a) === kat) }));
@@ -402,30 +430,40 @@ function renderGrid() {
 function tile(a) {
   const q = ui.cart.get(a.nr) || 0, noPrice = a.preis == null;
   const sub = (a.filter && a.filter['Größe'] || []).join(' / ');
-  return `<button class="tile${q ? ' inCart' : ''}" data-add="${esc(a.nr)}" ${noPrice ? 'disabled' : ''} aria-label="${esc(a.kurz)}, ${noPrice ? 'kein Preis' : eur(a.preis)}">
+  const ang = a.art === 'Set' ? ' ang ' + zubGruppe(a) : '';
+  return `<button class="tile${ang}${q ? ' inCart' : ''}" data-add="${esc(a.nr)}" ${noPrice ? 'disabled' : ''} aria-label="${esc(kurzOf(a))}, ${noPrice ? 'kein Preis' : eur(a.preis)}">
       <div class="art">${artImg(a)}</div>
       <span class="tnr">${esc(a.nr)}</span>${q ? `<span class="badge">${q}</span>` : ''}
-      <div class="meta"><div class="tname">${esc(a.kurz)}</div>
+      <div class="meta"><div class="tname">${esc(kurzOf(a))}</div>
       <div class="trow"><span class="num">${noPrice ? 'Preis fehlt' : eur(a.preis)}</span>${stockLabel(a)}</div>
       ${sub ? `<div class="trow"><span class="stock">${esc(sub)}</span></div>` : ''}</div></button>`;
 }
+/**
+ * Passt ein Angebot zum Stern? Steht beim Angebot eine Kategorie (z. B. Blumen-Ständer nur für
+ * Blumen-Sterne), entscheidet allein die. Sonst müssen alle Teile im Zubehör des Sterns stehen;
+ * der Ständer zählt im Angebot für jede Sterngröße als passend (einzeln weiter erst ab 60 cm).
+ */
+function angebotPasst(x, stern) {
+  const kats = (x.filter && x.filter['Kategorie']) || [];
+  if (kats.length) return kats.includes(katOf(stern));
+  const passt = new Set(stern.zubehoer || []);
+  return (x.teile || []).every(t => passt.has(t) || /Ständer/i.test(nameOf(byNr(t) || {})));
+}
+/** Leiste nach dem Antippen eines Sterns: nur Angebote, je Gruppe eine Spalte, untereinander. */
 function renderZbar() {
   const z = $('zbar'); if (!z) return;
   const a = ui.lastStar && byNr(ui.lastStar);
-  if (!a) { z.innerHTML = `<span class="zt">Stern antippen – passendes Zubehör erscheint hier.</span>`; return; }
-  const zs = (a.zubehoer || []).map(byNr).filter(x => x && x.preis != null);
-  // Angebote/Sets, deren Teile alle zum Stern passen – vorne, damit sie in der Leiste sichtbar sind.
-  // Der Ständer zählt im Angebot für jede Sterngröße als passend (Wunsch Inhaber), einzeln weiter erst ab 60 cm.
-  const passt = new Set(a.zubehoer || []);
-  const passtTeil = t => passt.has(t) || /Ständer/i.test(((byNr(t) || {}).name || '') + ' ' + ((byNr(t) || {}).kurz || ''));
-  const sets = arts().filter(x => x.art === 'Set' && x.preis != null && (x.teile || []).length && x.teile.every(passtTeil));
-  const btn = (x, cls) => {
+  if (!a) { z.innerHTML = `<span class="zt">Stern antippen – passende Angebote erscheinen hier.</span>`; return; }
+  const sets = arts().filter(x => x.art === 'Set' && x.preis != null && (x.teile || []).length && angebotPasst(x, a))
+    .sort((p, q) => p.nr.localeCompare(q.nr, 'de', { numeric: true }));
+  const btn = x => {
     const q = ui.cart.get(x.nr) || 0;
-    return `<button class="zbtn${cls}" data-add="${esc(x.nr)}">${imgs[x.nr] ? `<img src="${imgs[x.nr]}" alt="">` : zubSVG(x)}+ ${esc(x.kurz)} <span class="num">${eur(x.preis)}</span>${q ? `<span class="zq">${q}</span>` : ''}</button>`;
+    return `<button class="zbtn ${zubGruppe(x)}" data-add="${esc(x.nr)}">${imgs[x.nr] ? `<img src="${imgs[x.nr]}" alt="">` : zubSVG(x)}<span class="zn">${esc(kurzOf(x))}</span> <span class="num">${eur(x.preis)}</span>${q ? `<span class="zq">${q}</span>` : ''}</button>`;
   };
-  z.innerHTML = `<span class="zt">Zu <b>${esc(a.kurz)}</b>:</span>` + (zs.length || sets.length
-    ? sets.map(x => btn(x, ' angebot')).join('') + zs.map(x => btn(x, '')).join('')
-    : `<span class="zt">kein Zubehör hinterlegt</span>`);
+  const cols = ['ang-licht', 'ang-staender'].map(g => sets.filter(x => zubGruppe(x) === g)).filter(l => l.length);
+  z.innerHTML = `<span class="zt">Angebote zu <b>${esc(a.kurz)}</b>:</span>` + (cols.length
+    ? cols.map(l => `<div class="zcol">${l.map(btn).join('')}</div>`).join('')
+    : `<span class="zt">keine Angebote</span>`);
 }
 const cartTotal = () => { let t = 0; ui.cart.forEach((q, nr) => { const a = byNr(nr); t += q * ((a && a.preis) || 0); }); return t; };
 function renderCart() {
@@ -437,7 +475,7 @@ function renderCart() {
   const lines = [...ui.cart.entries()];
   $('lines').innerHTML = lines.length ? lines.map(([nr, q]) => {
     const a = byNr(nr) || { nr, kurz: nr, preis: 0 };
-    return `<div class="line"><div class="ln"><span>${esc(a.nr)}</span>${esc(a.kurz)}</div><div class="lt">${eur(q * (a.preis || 0))}</div>
+    return `<div class="line"><div class="ln"><span>${esc(a.nr)}</span>${esc(a.art ? kurzOf(a) : a.kurz)}</div><div class="lt">${eur(q * (a.preis || 0))}</div>
       <div class="qty"><button data-dec="${esc(nr)}" aria-label="eins weniger">−</button><button class="q" data-pad="${esc(nr)}" aria-label="Menge eingeben">${q}</button><button data-inc="${esc(nr)}" aria-label="eins mehr">+</button></div>
       <div class="up num">je ${eur(a.preis)}</div></div>`;
   }).join('') : `<div class="cempty">${r ? '<b>Rückgabe:</b> Artikel antippen, die der Kunde zurückbringt. Sie gehen zurück in den Standbestand.' : '<b>Kachel antippen = 1 Stück.</b><br>Mehrmals tippen für mehr, oder im Warenkorb auf die Zahl tippen und die Menge eingeben.'}</div>`;
