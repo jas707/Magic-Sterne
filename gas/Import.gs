@@ -343,6 +343,7 @@ function zubTyp_(name) {
   var n = String(name), sockel = /E\s?27/i.test(n) ? 'E27' : /E\s?14/i.test(n) ? 'E14' : '';
   var watt = (/(\d+)\s?W(att)?\b/i.exec(n) || [])[1];
   if (/Ständer/i.test(n)) { var bl = /Blume\s*([SML])\b/i.exec(n); return bl ? 'Ständer Blume ' + bl[1].toUpperCase() : 'Ständer'; }
+  if (/USB/i.test(n) && /LED|Leuchtmittel|Birne/i.test(n)) return 'LED USB';
   if (/LED|Leuchtmittel|Birne/i.test(n)) return ('LED ' + sockel + (watt ? ' ' + watt + 'W' : '')).replace(/\s+/g, ' ').trim();
   if (/Kabel/i.test(n)) return ('Kabel ' + sockel).trim();
   return 'Sonstiges';
@@ -395,7 +396,7 @@ function menuZubehoer() {
  * Angebots-Sets: mehrere Zubehörteile zu einem Set-Preis. Beim Verkauf werden die
  * Bestandteile vom Bestand abgebucht; im Bericht zählt das Set mit seinem Preis.
  * In der Kasse erscheint ein Set beim Stern, wenn alle Bestandteile in dessen Zubehör stehen
- * (Ausnahme: der Ständer gilt im Set für jede Sterngröße als passend). Steht beim Set eine
+ * (Ausnahme: Ständer und USB-LED gelten im Set für jeden Stern als passend). Steht beim Set eine
  * „Filter: Kategorie“, erscheint es nur bei Sternen dieser Kategorie.
  * teile = Muster auf den Zubehör-Typ (zubTyp_), je Muster muss genau ein Artikel passen.
  */
@@ -405,7 +406,8 @@ var SETS_ = [
   { nr: 'S3', name: 'Ständer mit LED 4W (LED gratis)', kurz: 'Ständer + LED 4W', preis: 29.9, teile: [/^Ständer$/, /^LED E14 4W$/] },
   { nr: 'S4', name: 'Ständer mit LED 8W (LED gratis)', kurz: 'Ständer + LED 8W', preis: 29.9, teile: [/^Ständer$/, /^LED E14 8W$/] },
   { nr: 'S5', name: 'Ständer Blume S mit LED 12W', kurz: 'Blume S + LED 12W', preis: 39.5, teile: [/^Ständer Blume S$/, /^LED\b.*\b12W$/], kategorie: 'Blumen-Sterne' },
-  { nr: 'S6', name: 'Ständer Blume M mit LED 12W', kurz: 'Blume M + LED 12W', preis: 44.5, teile: [/^Ständer Blume M$/, /^LED\b.*\b12W$/], kategorie: 'Blumen-Sterne' }
+  { nr: 'S6', name: 'Ständer Blume M mit LED 12W', kurz: 'Blume M + LED 12W', preis: 44.5, teile: [/^Ständer Blume M$/, /^LED\b.*\b12W$/], kategorie: 'Blumen-Sterne' },
+  { nr: 'S7', name: 'USB-LED', kurz: 'USB-LED', preis: 8, teile: [/^LED USB$/] }
 ];
 /** Zubehör, das für die Sets gebraucht und bei Bedarf angelegt wird (Nr = nächste freie Z-Nummer). */
 var SET_ZUBEHOER_ = [

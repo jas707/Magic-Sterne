@@ -3,7 +3,7 @@
    Daten kommen von der Apps-Script-Schnittstelle am Google Sheet. Buchungen werden
    zuerst lokal gepuffert (Warteschlange) und gesendet, sobald Netz da ist. */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ---------- Speicher ---------- */
 const LS = {
@@ -441,13 +441,13 @@ function tile(a) {
 /**
  * Passt ein Angebot zum Stern? Steht beim Angebot eine Kategorie (z. B. Blumen-Ständer nur für
  * Blumen-Sterne), entscheidet allein die. Sonst müssen alle Teile im Zubehör des Sterns stehen;
- * der Ständer zählt im Angebot für jede Sterngröße als passend (einzeln weiter erst ab 60 cm).
+ * Ständer und USB-LED zählen im Angebot für jeden Stern als passend (Ständer einzeln weiter erst ab 60 cm).
  */
 function angebotPasst(x, stern) {
   const kats = (x.filter && x.filter['Kategorie']) || [];
   if (kats.length) return kats.includes(katOf(stern));
   const passt = new Set(stern.zubehoer || []);
-  return (x.teile || []).every(t => passt.has(t) || /Ständer/i.test(nameOf(byNr(t) || {})));
+  return (x.teile || []).every(t => passt.has(t) || /Ständer|USB/i.test(nameOf(byNr(t) || {})));
 }
 /** Leiste nach dem Antippen eines Sterns: nur Angebote, je Gruppe eine Spalte, untereinander. */
 function renderZbar() {

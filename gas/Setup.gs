@@ -13,6 +13,7 @@ function onOpen() {
     .addSeparator()
     .addItem('Bestandsübersicht neu aufbauen', 'menuBestand')
     .addItem('Zubehör-Vorschläge neu setzen …', 'menuZubehoer')
+    .addItem('Neuen Stern anlegen …', 'menuNeuerStern')
     .addItem('Angebote aktualisieren …', 'menuSets')
     .addItem('Bilder aus Ordner zuordnen', 'menuBilder')
     .addToUi();
